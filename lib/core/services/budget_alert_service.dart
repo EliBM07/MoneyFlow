@@ -12,8 +12,10 @@ class BudgetAlertService {
       presupuestoRepository ?? PresupuestoRepository();
 
   Future<void> comprobarPresupuesto(Gasto gasto) async {
+    final ownerUid = gasto.ownerUid;
+    if (ownerUid == null) return;
     final presupuestos =
-    await _presupuestoRepository.obtenerPresupuestos();
+    await _presupuestoRepository.obtenerPresupuestos(ownerUid: ownerUid);
 
     for (final presupuesto in presupuestos) {
       if (presupuesto.categoriaId != gasto.categoriaId) {
@@ -43,6 +45,7 @@ class BudgetAlertService {
       }
 
       final gastado = await _presupuestoRepository.calcularGastado(
+        ownerUid: ownerUid,
         categoriaId: presupuesto.categoriaId,
         fechaInicio: inicio,
         fechaFin: fin.add(const Duration(days: 1))

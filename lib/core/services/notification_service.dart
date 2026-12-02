@@ -1,24 +1,23 @@
-
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:timezone/timezone.dart' as tz;
 
 class NotificationService {
   static final FlutterLocalNotificationsPlugin _plugin =
-  FlutterLocalNotificationsPlugin();
+      FlutterLocalNotificationsPlugin();
 
   static Future<void> inicializar() async {
     const androidSettings = AndroidInitializationSettings(
       '@mipmap/ic_launcher',
     );
 
-    const settings = InitializationSettings(
-      android: androidSettings,
-    );
+    const settings = InitializationSettings(android: androidSettings);
 
     await _plugin.initialize(settings: settings);
 
     await _plugin
         .resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin>()
+          AndroidFlutterLocalNotificationsPlugin
+        >()
         ?.requestNotificationsPermission();
   }
 
@@ -34,15 +33,22 @@ class NotificationService {
       priority: Priority.high,
     );
 
-    const details = NotificationDetails(
-      android: androidDetails,
-    );
+    const details = NotificationDetails(android: androidDetails);
 
-    await _plugin.show(
+    final offset = DateTime.now().timeZoneOffset;
+    tz.setLocalLocation(
+      tz.Location('device-local', [tz.minTime], [0], [
+        tz.TimeZone(offset, isDst: false, abbreviation: 'LOCAL'),
+      ]),
+    );
+    await _plugin.zonedSchedule(
       id: 0,
       title: titulo,
       body: mensaje,
       notificationDetails: details,
+      scheduledDate: tz.TZDateTime.now(tz.local)
+          .add(const Duration(seconds: 5)),
+      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
     );
   }
 
@@ -67,4 +73,3 @@ class NotificationService {
     }
   }
 }
-
