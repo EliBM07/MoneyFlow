@@ -1,6 +1,8 @@
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
 import '../../../data/models/categoria.dart';
 import '../../../data/models/presupuesto.dart';
@@ -18,21 +20,40 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
   final _presupuestoRepository = PresupuestoRepository();
   final _categoriaRepository = CategoriaRepository();
 
-  final _moneda = NumberFormat.currency(
-    locale: 'es_MX',
-    symbol: '\$',
-  );
+  final _moneda = NumberFormat.currency(locale: 'es_MX', symbol: '\$');
 
   List<Presupuesto> _presupuestos = [];
   List<Categoria> _categorias = [];
 
   bool _cargando = true;
   String? _error;
+  String? _ownerUid;
+  StreamSubscription<User?>? _authSubscription;
 
   @override
   void initState() {
     super.initState();
+    _ownerUid = FirebaseAuth.instance.currentUser?.uid;
+    _authSubscription = FirebaseAuth.instance.authStateChanges().listen((user) {
+      if (!mounted || user?.uid == _ownerUid) return;
+      setState(() {
+        _ownerUid = user?.uid;
+        _presupuestos = [];
+        _categorias = [];
+        _error = user == null
+            ? 'Inicia sesión para consultar tus presupuestos.'
+            : null;
+        _cargando = user != null;
+      });
+      if (user != null) _cargarDatos();
+    });
     _cargarDatos();
+  }
+
+  @override
+  void dispose() {
+    _authSubscription?.cancel();
+    super.dispose();
   }
 
   Future<void> _cargarDatos() async {
@@ -42,12 +63,20 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
     });
 
     try {
+      final ownerUid = FirebaseAuth.instance.currentUser?.uid;
+      if (ownerUid == null) {
+        throw StateError('Inicia sesión para consultar tus presupuestos.');
+      }
       final resultados = await Future.wait([
-        _presupuestoRepository.obtenerPresupuestos(),
-        _categoriaRepository.obtenerCategorias(),
+        _presupuestoRepository.obtenerPresupuestos(ownerUid: ownerUid),
+        _categoriaRepository.obtenerCategorias(ownerUid: ownerUid),
       ]);
 
-      if (!mounted) return;
+      if (!mounted ||
+          FirebaseAuth.instance.currentUser?.uid != ownerUid ||
+          _ownerUid != ownerUid) {
+        return;
+      }
 
       setState(() {
         _presupuestos = resultados[0] as List<Presupuesto>;
@@ -55,7 +84,9 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
         _cargando = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != _ownerUid) {
+        return;
+      }
 
       setState(() {
         _error = 'No se pudieron cargar los datos: $e';
@@ -67,16 +98,17 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
   String _nombreCategoria(int id) {
     final categoria = _categorias.where((c) => c.id == id);
 
-    return categoria.isEmpty
-        ? 'Categoría desconocida'
-        : categoria.first.nombre;
+    return categoria.isEmpty ? 'Categoría desconocida' : categoria.first.nombre;
   }
 
   Future<void> _abrirFormulario({Presupuesto? presupuesto}) async {
+    final ownerUid = FirebaseAuth.instance.currentUser?.uid;
+    if (ownerUid == null) return;
     final resultado = await showDialog<bool>(
       context: context,
       builder: (_) => _BudgetDialog(
         categorias: _categorias,
+        ownerUid: ownerUid,
         presupuesto: presupuesto,
       ),
     );
@@ -91,9 +123,7 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Eliminar presupuesto'),
-        content: const Text(
-          '¿Deseas eliminar este presupuesto?',
-        ),
+        content: const Text('¿Deseas eliminar este presupuesto?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -107,36 +137,38 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
       ),
     );
 
-    if (confirmar != true || presupuesto.id == null) return;
+    final ownerUid = FirebaseAuth.instance.currentUser?.uid;
+    if (confirmar != true ||
+        presupuesto.id == null ||
+        ownerUid == null ||
+        presupuesto.ownerUid != ownerUid ||
+        _ownerUid != ownerUid) {
+      return;
+    }
 
     try {
       await _presupuestoRepository.eliminarPresupuesto(
         presupuesto.id!,
+        ownerUid: ownerUid,
       );
 
       if (!mounted) return;
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Presupuesto eliminado'),
-        ),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Presupuesto eliminado')));
 
       await _cargarDatos();
     } catch (e) {
       if (!mounted) return;
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error: $e')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Error: $e')));
     }
   }
 
   Widget _construirLista() {
     if (_cargando) {
-      return const Center(
-        child: CircularProgressIndicator(),
-      );
+      return const Center(child: CircularProgressIndicator());
     }
 
     if (_error != null) {
@@ -168,15 +200,43 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
 
         return FutureBuilder<double>(
           future: _presupuestoRepository.calcularGastado(
+            ownerUid: presupuesto.ownerUid!,
             categoriaId: presupuesto.categoriaId,
             fechaInicio: presupuesto.fechaInicio,
             fechaFin: presupuesto.fechaFin,
           ),
           builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return Card(
+                margin: const EdgeInsets.only(bottom: 14),
+                child: ListTile(
+                  title: Text(_nombreCategoria(presupuesto.categoriaId)),
+                  subtitle: const Text('Calculando el gasto…'),
+                  trailing: const SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                ),
+              );
+            }
+            if (snapshot.hasError) {
+              return Card(
+                margin: const EdgeInsets.only(bottom: 14),
+                child: ListTile(
+                  title: Text(_nombreCategoria(presupuesto.categoriaId)),
+                  subtitle: const Text('No se pudo calcular el gasto.'),
+                  trailing: IconButton(
+                    tooltip: 'Reintentar cálculo',
+                    onPressed: () => setState(() {}),
+                    icon: const Icon(Icons.refresh),
+                  ),
+                ),
+              );
+            }
             final gastado = snapshot.data ?? 0;
-            final porcentaje = presupuesto.limite > 0
-                ? (gastado / presupuesto.limite).clamp(0.0, 1.0)
-                : 0.0;
+            final porcentajeReal = gastado / presupuesto.limite;
+            final porcentaje = porcentajeReal.clamp(0.0, 1.0);
 
             final restante = presupuesto.limite - gastado;
 
@@ -192,20 +252,16 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
                         Expanded(
                           child: Text(
                             _nombreCategoria(presupuesto.categoriaId),
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleMedium,
+                            style: Theme.of(context).textTheme.titleMedium,
                           ),
-                        ),
-                        IconButton(
-                          onPressed: () => _abrirFormulario(
-                            presupuesto: presupuesto,
-                          ),
-                          icon: const Icon(Icons.edit_outlined),
                         ),
                         IconButton(
                           onPressed: () =>
-                              _eliminarPresupuesto(presupuesto),
+                              _abrirFormulario(presupuesto: presupuesto),
+                          icon: const Icon(Icons.edit_outlined),
+                        ),
+                        IconButton(
+                          onPressed: () => _eliminarPresupuesto(presupuesto),
                           icon: const Icon(
                             Icons.delete_outline,
                             color: Colors.red,
@@ -214,20 +270,23 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
                       ],
                     ),
                     const SizedBox(height: 12),
-                    Text(
-                      'Límite: ${_moneda.format(presupuesto.limite)}',
-                    ),
+                    Text('Límite: ${_moneda.format(presupuesto.limite)}'),
                     const SizedBox(height: 8),
                     LinearProgressIndicator(
-                      value: snapshot.connectionState ==
-                          ConnectionState.done
-                          ? porcentaje
-                          : null,
+                      value: porcentaje,
                       minHeight: 9,
-                      color: porcentaje >= 1
-                          ? Colors.red
-                          : Colors.green,
+                      color: porcentaje >= 1 ? Colors.red : Colors.green,
                     ),
+                    if (porcentajeReal > 1) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Límite superado en ${((porcentajeReal - 1) * 100).toStringAsFixed(1)} %',
+                        style: const TextStyle(
+                          color: Colors.red,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 10),
                     Text('Gastado: ${_moneda.format(gastado)}'),
                     Text(
@@ -235,16 +294,14 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
                           ? 'Disponible: ${_moneda.format(restante)}'
                           : 'Excedido: ${_moneda.format(-restante)}',
                       style: TextStyle(
-                        color: restante < 0
-                            ? Colors.red
-                            : Colors.green,
+                        color: restante < 0 ? Colors.red : Colors.green,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
                     const SizedBox(height: 8),
                     Text(
                       'Periodo: ${DateFormat('dd/MM/yyyy').format(presupuesto.fechaInicio)}'
-                          ' - ${DateFormat('dd/MM/yyyy').format(presupuesto.fechaFin)}',
+                      ' - ${DateFormat('dd/MM/yyyy').format(presupuesto.fechaFin)}',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ],
@@ -263,17 +320,12 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
       appBar: AppBar(
         title: const Text('Mis presupuestos'),
         actions: [
-          IconButton(
-            onPressed: _cargarDatos,
-            icon: const Icon(Icons.refresh),
-          ),
+          IconButton(onPressed: _cargarDatos, icon: const Icon(Icons.refresh)),
         ],
       ),
       body: _construirLista(),
       floatingActionButton: FloatingActionButton(
-        onPressed: _categorias.isEmpty
-            ? null
-            : () => _abrirFormulario(),
+        onPressed: _categorias.isEmpty ? null : () => _abrirFormulario(),
         child: const Icon(Icons.add),
       ),
     );
@@ -282,10 +334,12 @@ class _BudgetsScreenState extends State<BudgetsScreen> {
 
 class _BudgetDialog extends StatefulWidget {
   final List<Categoria> categorias;
+  final String ownerUid;
   final Presupuesto? presupuesto;
 
   const _BudgetDialog({
     required this.categorias,
+    required this.ownerUid,
     this.presupuesto,
   });
 
@@ -343,13 +397,28 @@ class _BudgetDialogState extends State<_BudgetDialog> {
   Future<void> _guardar() async {
     if (!_formKey.currentState!.validate()) return;
 
-    if (_categoriaId == null || _fin.isBefore(_inicio)) return;
+    if (_categoriaId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Selecciona una categoría.')),
+      );
+      return;
+    }
+    if (_fin.isBefore(_inicio)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('La fecha final no puede ser anterior a la inicial.'),
+        ),
+      );
+      return;
+    }
 
     setState(() => _guardando = true);
 
     try {
       final presupuesto = Presupuesto(
         id: widget.presupuesto?.id,
+        ownerUid: widget.ownerUid,
+        syncId: widget.presupuesto?.syncId,
         categoriaId: _categoriaId!,
         limite: double.parse(_limiteController.text.trim()),
         fechaInicio: _inicio,
@@ -357,9 +426,15 @@ class _BudgetDialogState extends State<_BudgetDialog> {
       );
 
       if (widget.presupuesto == null) {
-        await PresupuestoRepository().crearPresupuesto(presupuesto);
+        await PresupuestoRepository().crearPresupuesto(
+          presupuesto,
+          ownerUid: widget.ownerUid,
+        );
       } else {
-        await PresupuestoRepository().actualizarPresupuesto(presupuesto);
+        await PresupuestoRepository().actualizarPresupuesto(
+          presupuesto,
+          ownerUid: widget.ownerUid,
+        );
       }
 
       if (!mounted) return;
@@ -368,9 +443,8 @@ class _BudgetDialogState extends State<_BudgetDialog> {
     } catch (e) {
       if (!mounted) return;
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error al guardar: $e')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Error al guardar: $e')));
     } finally {
       if (mounted) {
         setState(() => _guardando = false);
@@ -388,9 +462,7 @@ class _BudgetDialogState extends State<_BudgetDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: Text(
-        widget.presupuesto == null
-            ? 'Nuevo presupuesto'
-            : 'Editar presupuesto',
+        widget.presupuesto == null ? 'Nuevo presupuesto' : 'Editar presupuesto',
       ),
       content: Form(
         key: _formKey,
@@ -400,9 +472,7 @@ class _BudgetDialogState extends State<_BudgetDialog> {
             children: [
               DropdownButtonFormField<int>(
                 initialValue: _categoriaId,
-                decoration: const InputDecoration(
-                  labelText: 'Categoría',
-                ),
+                decoration: const InputDecoration(labelText: 'Categoría'),
                 items: widget.categorias.map((categoria) {
                   return DropdownMenuItem(
                     value: categoria.id,
@@ -423,13 +493,9 @@ class _BudgetDialogState extends State<_BudgetDialog> {
                   prefixText: '\$ ',
                 ),
                 validator: (value) {
-                  final limite = double.tryParse(
-                    (value ?? '').trim(),
-                  );
+                  final limite = double.tryParse((value ?? '').trim());
 
-                  if (limite == null ||
-                      !limite.isFinite ||
-                      limite <= 0) {
+                  if (limite == null || !limite.isFinite || limite <= 0) {
                     return 'Introduce un límite válido';
                   }
 
@@ -440,18 +506,14 @@ class _BudgetDialogState extends State<_BudgetDialog> {
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Fecha de inicio'),
-                subtitle: Text(
-                  DateFormat('dd/MM/yyyy').format(_inicio),
-                ),
+                subtitle: Text(DateFormat('dd/MM/yyyy').format(_inicio)),
                 trailing: const Icon(Icons.calendar_month),
                 onTap: () => _elegirFecha(true),
               ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Fecha de finalización'),
-                subtitle: Text(
-                  DateFormat('dd/MM/yyyy').format(_fin),
-                ),
+                subtitle: Text(DateFormat('dd/MM/yyyy').format(_fin)),
                 trailing: const Icon(Icons.calendar_month),
                 onTap: () => _elegirFecha(false),
               ),
@@ -461,9 +523,7 @@ class _BudgetDialogState extends State<_BudgetDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: _guardando
-              ? null
-              : () => Navigator.pop(context, false),
+          onPressed: _guardando ? null : () => Navigator.pop(context, false),
           child: const Text('Cancelar'),
         ),
         FilledButton(
