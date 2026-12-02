@@ -32,6 +32,9 @@ migrate_working_dir/
 .pub/
 /build/
 /coverage/
+/tmp/pdfs/
+/output/
+/.codex-backups/
 
 # Symbolication related
 app.*.symbols
@@ -43,6 +46,8 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+/android/app/google-services.json
+/lib/firebase_options.dart
 
 # Widget Preview related
 .widget_preview/
