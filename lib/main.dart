@@ -1,31 +1,26 @@
-import 'presentation/screens/expenses/expenses_screen.dart';
 import 'package:flutter/material.dart';
+
+import 'core/theme/app_theme.dart';
 import 'core/services/notification_service.dart';
+import 'presentation/screens/login/login_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   await NotificationService.inicializar();
-
-  runApp(const MyApp());
+  runApp(const MoneyFlowApp());
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+class MoneyFlowApp extends StatelessWidget {
+  const MoneyFlowApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'MoneyFlow',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF16A085),
-        ),
-        useMaterial3: true,
-        scaffoldBackgroundColor: const Color(0xFFF5F7FA),
-      ),
-      home: const ExpensesScreen(),
+      title: 'MoneyFlow',
+      theme: AppTheme.lightTheme,
+      home: const LoginScreen(),
     );
   }
 }
