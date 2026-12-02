@@ -1,6 +1,6 @@
 # Auto-revisión del PR #3: `feature/login` → `develop`
 
-Fecha: 2026-12-02  
+Fecha: 2026-12-02
 Rama revisada: `feature/login` después de integrar `develop` en `b28c590`.
 
 ## Revisión funcional
