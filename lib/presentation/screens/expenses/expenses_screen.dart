@@ -1,10 +1,15 @@
 import '../budgets/budgets_screen.dart';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+
+import 'dart:async';
 
 import '../../../data/models/gasto.dart';
 import '../../../data/repositories/gasto_repository.dart';
 import 'expense_form_screen.dart';
+import '../categories/categories_screen.dart';
 
 class ExpensesScreen extends StatefulWidget {
   const ExpensesScreen({super.key});
@@ -15,6 +20,8 @@ class ExpensesScreen extends StatefulWidget {
 
 class _ExpensesScreenState extends State<ExpensesScreen> {
   final GastoRepository _gastoRepository = GastoRepository();
+  StreamSubscription<User?>? _authSubscription;
+  String? _ownerUid;
 
   List<Gasto> _gastos = [];
   bool _cargando = true;
@@ -32,19 +39,62 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   @override
   void initState() {
     super.initState();
+    _ownerUid = FirebaseAuth.instance.currentUser?.uid;
+    _authSubscription = FirebaseAuth.instance.authStateChanges().listen((user) {
+      if (!mounted || user?.uid == _ownerUid) return;
+      setState(() {
+        _ownerUid = user?.uid;
+        _gastos = [];
+        _error = null;
+        _cargando = true;
+      });
+      if (user == null) {
+        setState(() {
+          _cargando = false;
+          _error = 'Inicia sesión para consultar tus gastos.';
+        });
+      } else {
+        _cargarGastos();
+      }
+    });
     _cargarGastos();
   }
 
   Future<void> _cargarGastos() async {
+    if (!mounted) return;
+
     setState(() {
       _cargando = true;
       _error = null;
     });
 
-    try {
-      final gastos = await _gastoRepository.obtenerGastos();
+    final ownerUid = FirebaseAuth.instance.currentUser?.uid;
+    if (ownerUid == null) {
+      if (mounted) {
+        setState(() {
+          _error = 'Inicia sesión para consultar tus gastos.';
+          _cargando = false;
+        });
+      }
+      return;
+    }
 
-      if (!mounted) return;
+    try {
+      // Primero intentamos descargar los gastos de Firebase.
+      try {
+        await _gastoRepository.sincronizarDesdeFirestore(ownerUid: ownerUid);
+      } catch (e) {
+        debugPrint('Sin conexión con Firebase: $e');
+      }
+
+      // Después consultamos SQLite.
+      final gastos = await _gastoRepository.obtenerGastos(ownerUid: ownerUid);
+
+      if (!mounted ||
+          FirebaseAuth.instance.currentUser?.uid != ownerUid ||
+          _ownerUid != ownerUid) {
+        return;
+      }
 
       setState(() {
         _gastos = gastos;
@@ -60,12 +110,16 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     }
   }
 
+  @override
+  void dispose() {
+    _authSubscription?.cancel();
+    super.dispose();
+  }
+
   Future<void> _abrirFormulario({Gasto? gasto}) async {
     final resultado = await Navigator.push<bool>(
       context,
-      MaterialPageRoute(
-        builder: (_) => ExpenseFormScreen(gasto: gasto),
-      ),
+      MaterialPageRoute(builder: (_) => ExpenseFormScreen(gasto: gasto)),
     );
 
     if (resultado == true && mounted) {
@@ -92,34 +146,32 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       ),
     );
 
-    if (confirmar != true || gasto.id == null) return;
+    if (confirmar != true || gasto.id == null || gasto.ownerUid == null) return;
 
     try {
-      await _gastoRepository.eliminarGasto(gasto.id!);
+      await _gastoRepository.eliminarGasto(
+        gasto.id!,
+        ownerUid: gasto.ownerUid!,
+      );
 
       if (!mounted) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Gasto eliminado correctamente'),
-        ),
+        const SnackBar(content: Text('Gasto eliminado correctamente')),
       );
 
       await _cargarGastos();
     } catch (e) {
       if (!mounted) return;
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error al eliminar: $e')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Error al eliminar: $e')));
     }
   }
 
   Widget _construirContenido() {
     if (_cargando) {
-      return const Center(
-        child: CircularProgressIndicator(),
-      );
+      return const Center(child: CircularProgressIndicator());
     }
 
     if (_error != null) {
@@ -172,17 +224,15 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             margin: const EdgeInsets.only(bottom: 12),
             child: ListTile(
               onTap: () => _abrirFormulario(gasto: gasto),
-              leading: const CircleAvatar(
-                child: Icon(Icons.receipt_long),
-              ),
+              leading: const CircleAvatar(child: Icon(Icons.receipt_long)),
               title: Text(
                 gasto.titulo,
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
               subtitle: Text(
                 '${DateFormat('dd/MM/yyyy').format(gasto.fecha)}'
-                    '\nCategoría: ${gasto.categoriaId}'
-                    '${gasto.descripcion.isNotEmpty ? '\n${gasto.descripcion}' : ''}',
+                '\nCategoría: ${gasto.categoriaId}'
+                '${gasto.descripcion.isNotEmpty ? '\n${gasto.descripcion}' : ''}',
               ),
               isThreeLine: true,
               trailing: Column(
@@ -193,10 +243,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
                   IconButton(
-                    icon: const Icon(
-                      Icons.delete_outline,
-                      color: Colors.red,
-                    ),
+                    icon: const Icon(Icons.delete_outline, color: Colors.red),
                     onPressed: () => _eliminarGasto(gasto),
                   ),
                 ],
@@ -215,23 +262,25 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         title: const Text('Mis gastos'),
         actions: [
           IconButton(
+            icon: const Icon(Icons.category_outlined),
+            tooltip: 'Categorías',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const CategoriesScreen()),
+            ),
+          ),
+          IconButton(
             icon: const Icon(Icons.account_balance_wallet_outlined),
             tooltip: 'Presupuestos',
             onPressed: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(
-                  builder: (context) => const BudgetsScreen(),
-                ),
+                MaterialPageRoute(builder: (context) => const BudgetsScreen()),
               );
             },
           ),
-          IconButton(
-            onPressed: _cargarGastos,
-            icon: const Icon(Icons.refresh),
-          ),
+          IconButton(onPressed: _cargarGastos, icon: const Icon(Icons.refresh)),
         ],
-
       ),
       body: Column(
         children: [
